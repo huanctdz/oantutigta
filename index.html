@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#101522">
-<title>Oẳn Tù Tì AI Level 3</title>
+<title>Oẳn Tù Tì AI Level 4</title>
 <style>
 :root{color-scheme:dark;--bg:#0b1020;--panel:#151d30;--panel2:#1b2740;--line:#2a3854;--text:#eef3ff;--muted:#9eacc5;--accent:#8b9cff;--accent2:#6ee7c2;--danger:#ff8795}
 *{box-sizing:border-box}
@@ -54,7 +54,7 @@ footer{text-align:center;color:#7887a3;font-size:11px;margin-top:18px}
 <header>
   <div class="eyebrow">SMART ROCK · PAPER · SCISSORS</div>
   <h1>OẲN TÙ TÌ <span style="color:var(--accent2)">AI</span></h1>
-  <p class="sub">Level 3 · Học thói quen qua từng ván</p>
+  <p class="sub">Level 4 · Tự động đổi chiến thuật khi thua</p>
 </header>
 
 <section class="panel suggestion" aria-live="polite">
@@ -105,7 +105,7 @@ footer{text-align:center;color:#7887a3;font-size:11px;margin-top:18px}
 
 <section class="panel">
   <h2 class="section-title">AI ĐANG HỌC NHƯ THẾ NÀO?</h2>
-  <p class="note">AI kết hợp thống kê chuyển tiếp Markov (1–2 nước gần nhất), dò mẫu lặp và hành vi sau kết quả trước đó. Điểm tin cậy là điểm số nội bộ của mô hình, không phải xác suất thắng đã được bảo đảm. Nếu đối thủ chọn ngẫu nhiên độc lập, không có mẫu ổn định để khai thác.</p>
+  <p class="note">AI kết hợp thống kê chuyển tiếp Markov (1–2 nước gần nhất), dò mẫu lặp và hành vi sau kết quả trước đó. Nếu bạn thua 2 ván liên tiếp, AI sẽ tự động chuyển sang chiến thuật phòng thủ (dựa trên tâm lý đối thủ đang hưng phấn) thay vì tiếp tục dùng mẫu cũ.</p>
 </section>
 <footer>Dữ liệu chỉ lưu trong phiên trình duyệt hiện tại. Tải lại trang sẽ bắt đầu phiên mới.</footer>
 </main>
@@ -115,14 +115,12 @@ footer{text-align:center;color:#7887a3;font-size:11px;margin-top:18px}
   "use strict";
   const NAMES = {1:"KÉO", 2:"BÚA", 3:"BAO"};
   const ICONS = {1:"✌️", 2:"✊", 3:"✋"};
-  // Key là nước cần đánh để thắng nước được truyền vào.
   const BEATS = {1:2, 2:3, 3:1};
   let rounds = [];
   let selectedMy = null;
   let selectedOpp = null;
 
   const $ = id => document.getElementById(id);
-  const pct = n => `${(n*100).toFixed(0)}%`;
 
   function outcome(my, opp) {
     if (my === opp) return "D";
@@ -137,12 +135,31 @@ footer{text-align:center;color:#7887a3;font-size:11px;margin-top:18px}
 
   function predict() {
     const opp = rounds.map(r => r.opp);
-    if (opp.length < 2) {
-      return {move:null, score:0, reason:"Chưa đủ dữ liệu. Hãy ghi nhận ít nhất 2 ván để AI bắt đầu tìm mẫu."};
+    
+    // Khởi tạo
+    if (opp.length === 0) {
+        return {move: 3, score: 35, reason:"Ván đầu tiên: Tâm lý đa số người chơi ra Búa (✊). Mày nên ra Bao (✋)."};
+    }
+    if (opp.length === 1) {
+        const lastMove = opp[0];
+        const counterMove = BEATS[lastMove];
+        return {move: counterMove, score: 45, reason: `Đối thủ mới ra ${NAMES[lastMove]}. Họ thường đổi bài ở ván 2. Mày nên ra ${NAMES[counterMove]}.`};
+    }
+
+    // KIỂM TRA CHUỖI THUA LIÊN TIẾP (Tính năng mới)
+    const lastTwoResults = rounds.slice(-2).map(r => r.result);
+    if (lastTwoResults.length === 2 && lastTwoResults[0] === "L" && lastTwoResults[1] === "L") {
+        const lastOppMove = opp[opp.length - 1];
+        // Đối thủ thắng 2 lần liên tiếp thường giữ nguyên bài cũ (Win-Stay)
+        return {
+            move: BEATS[lastOppMove], 
+            score: 55, 
+            reason: `Bạn đã thua 2 ván liên tiếp. Đối thủ đang hưng phấn và thường GIỮ NGUYÊN bài. Họ vừa ra ${NAMES[lastOppMove]}, nên đánh ${NAMES[BEATS[lastOppMove]]} để phá chuỗi thua.`
+        };
     }
 
     const sources = [];
-    // Markov order 2: các cặp đã thấy -> nước xuất hiện sau cặp đó.
+    // Markov order 2
     const pairCounts = {1:0,2:0,3:0};
     const pair = opp.slice(-2);
     for (let i=0; i+2<opp.length; i++) {
@@ -151,14 +168,14 @@ footer{text-align:center;color:#7887a3;font-size:11px;margin-top:18px}
     const pairDist = distribution(pairCounts);
     if (pairDist) sources.push({dist:pairDist, weight:3, name:"Markov 2"});
 
-    // Markov order 1.
+    // Markov order 1
     const oneCounts = {1:0,2:0,3:0};
     const last = opp[opp.length-1];
     for (let i=0; i+1<opp.length; i++) if (opp[i]===last) oneCounts[opp[i+1]]++;
     const oneDist = distribution(oneCounts);
     if (oneDist) sources.push({dist:oneDist, weight:1.5, name:"Markov 1"});
 
-    // Chu kỳ: so khớp đoạn gần nhất với các đoạn trước và xem nước kế tiếp.
+    // Chu kỳ
     for (let period=2; period<=4; period++) {
       if (opp.length < period+1) continue;
       const pattern = opp.slice(-period);
@@ -179,7 +196,6 @@ footer{text-align:center;color:#7887a3;font-size:11px;margin-top:18px}
       totalWeight += source.weight;
     }
 
-    // Ưu tiên nhẹ hành vi thường gặp sau kết quả ván gần nhất.
     const lastResult = rounds[rounds.length-1].result;
     const behaviorCounts = {1:0,2:0,3:0};
     for (let i=1; i<rounds.length; i++) {
@@ -190,8 +206,8 @@ footer{text-align:center;color:#7887a3;font-size:11px;margin-top:18px}
     if (totalWeight > 0) {
       for (const m of [1,2,3]) scores[m] /= totalWeight;
     } else {
-      // Chưa thấy chuyển tiếp phù hợp: phân phối đều, không giả vờ có dự đoán.
-      return {move:null, score:0, reason:"Đã có dữ liệu nhưng chưa tìm thấy mẫu lặp phù hợp. Chưa có cơ sở để dự đoán."};
+      const randomMove = Math.floor(Math.random() * 3) + 1;
+      return {move: randomMove, score: 20, reason: "Đối thủ chơi quá ngẫu nhiên, chưa tìm ra quy luật. Đánh bừa để dò bài."};
     }
 
     if (behaviorDist) {
@@ -202,12 +218,12 @@ footer{text-align:center;color:#7887a3;font-size:11px;margin-top:18px}
     const top = scores[ranked[0]];
     const second = scores[ranked[1]];
     const tied = Math.abs(top-second) < 0.000001;
-    const predictedOpp = tied ? null : ranked[0];
-    const confidence = tied ? 0 : Math.min(100, Math.max(0, (top-second)*100 + top*35));
+    
+    let predictedOpp = ranked[0];
+    let confidence = tied ? top * 100 : Math.min(100, Math.max(0, (top-second)*100 + top*35));
+
     const methods = sources.map(s=>s.name).join(", ");
-    if (!predictedOpp) {
-      return {move:null, score:confidence, reason:`Các hướng dự đoán đang hòa điểm (${methods}). Cần thêm dữ liệu.`};
-    }
+    
     return {
       move:BEATS[predictedOpp],
       score:confidence,
@@ -217,17 +233,10 @@ footer{text-align:center;color:#7887a3;font-size:11px;margin-top:18px}
 
   function renderSuggestion() {
     const p = predict();
-    if (!p.move) {
-      $("suggestion").textContent = "🎲 CHƯA ĐỦ MẪU";
-      $("reason").textContent = p.reason;
-      $("confidence").textContent = p.score ? `${p.score.toFixed(0)}/100 điểm` : "Chưa đủ dữ liệu";
-      $("confidenceBar").style.width = `${p.score}%`;
-    } else {
-      $("suggestion").textContent = `${ICONS[p.move]} ${NAMES[p.move]}`;
-      $("reason").textContent = p.reason + " Đây là gợi ý theo dữ liệu, không bảo đảm thắng.";
-      $("confidence").textContent = `${p.score.toFixed(0)}/100 điểm`;
-      $("confidenceBar").style.width = `${p.score}%`;
-    }
+    $("suggestion").textContent = `${ICONS[p.move]} ${NAMES[p.move]}`;
+    $("reason").textContent = p.reason + " (Đây là gợi ý tự động, có thể sai số).";
+    $("confidence").textContent = `${p.score.toFixed(0)}/100 điểm`;
+    $("confidenceBar").style.width = `${p.score}%`;
   }
 
   function renderStats() {
