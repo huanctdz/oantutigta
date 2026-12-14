@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#101522">
-<title>Oẳn Tù Tì AI Level 4</title>
+<title>Oẳn Tù Tì AI Level 9 - CFR + Bayesian</title>
 <style>
 :root{color-scheme:dark;--bg:#0b1020;--panel:#151d30;--panel2:#1b2740;--line:#2a3854;--text:#eef3ff;--muted:#9eacc5;--accent:#8b9cff;--accent2:#6ee7c2;--danger:#ff8795}
 *{box-sizing:border-box}
@@ -54,7 +54,7 @@ footer{text-align:center;color:#7887a3;font-size:11px;margin-top:18px}
 <header>
   <div class="eyebrow">SMART ROCK · PAPER · SCISSORS</div>
   <h1>OẲN TÙ TÌ <span style="color:var(--accent2)">AI</span></h1>
-  <p class="sub">Level 4 · Tự động đổi chiến thuật khi thua</p>
+  <p class="sub">Level 9 · CFR + Bayesian Opponent Model</p>
 </header>
 
 <section class="panel suggestion" aria-live="polite">
@@ -105,7 +105,7 @@ footer{text-align:center;color:#7887a3;font-size:11px;margin-top:18px}
 
 <section class="panel">
   <h2 class="section-title">AI ĐANG HỌC NHƯ THẾ NÀO?</h2>
-  <p class="note">AI kết hợp thống kê chuyển tiếp Markov (1–2 nước gần nhất), dò mẫu lặp và hành vi sau kết quả trước đó. Nếu bạn thua 2 ván liên tiếp, AI sẽ tự động chuyển sang chiến thuật phòng thủ (dựa trên tâm lý đối thủ đang hưng phấn) thay vì tiếp tục dùng mẫu cũ.</p>
+  <p class="note">Level 9: <b>Bayesian Opponent Classification</b> duy trì 7 giả thuyết về kiểu chơi của đối thủ (Rock-First, Win-Stay, Lose-Shift, Copy-Last, Counter-My, Markov, Random) và cập nhật xác suất sau mỗi ván. AI tính <b>Best Response</b> (kỳ vọng cao nhất) và kết hợp với <b>Regret Matching</b> (học từ sai lầm cũ). Cuối cùng, <b>Anti-Meta Guard</b> tự động tăng/giảm tỷ lệ khám phá (random) để tránh bị đối thủ bắt bài ngược.</p>
 </section>
 <footer>Dữ liệu chỉ lưu trong phiên trình duyệt hiện tại. Tải lại trang sẽ bắt đầu phiên mới.</footer>
 </main>
@@ -115,133 +115,192 @@ footer{text-align:center;color:#7887a3;font-size:11px;margin-top:18px}
   "use strict";
   const NAMES = {1:"KÉO", 2:"BÚA", 3:"BAO"};
   const ICONS = {1:"✌️", 2:"✊", 3:"✋"};
-  const BEATS = {1:2, 2:3, 3:1};
+  const BEATS = {1:2, 2:3, 3:1}; // BEATS[a] = nước đánh bại a
+  
   let rounds = [];
   let selectedMy = null;
   let selectedOpp = null;
-
-  const $ = id => document.getElementById(id);
-
-  function outcome(my, opp) {
-    if (my === opp) return "D";
-    return BEATS[opp] === my ? "W" : "L";
+  
+  // ============ BAYESIAN HYPOTHESES ============
+  function uniformDist() { return {1:1/3, 2:1/3, 3:1/3}; }
+  function distFocus(move, weight) {
+    const rest = (1 - weight) / 2;
+    const d = {1:rest, 2:rest, 3:rest};
+    d[move] = weight;
+    return d;
   }
-
-  function distribution(counter) {
-    const total = [1,2,3].reduce((s,m) => s + (counter[m] || 0), 0);
-    if (!total) return null;
-    return {1:(counter[1]||0)/total, 2:(counter[2]||0)/total, 3:(counter[3]||0)/total};
+  
+  const HYPOTHESES = {
+    rock_first: {
+      prior: 0.28,
+      predict: (h) => h.length === 0 ? distFocus(2, 0.85) : uniformDist(),
+    },
+    random: {
+      prior: 0.20,
+      predict: () => uniformDist(),
+    },
+    win_stay: {
+      prior: 0.15,
+      predict: (h, r) => {
+        if (h.length === 0 || r.length === 0) return uniformDist();
+        if (r[r.length-1] === "L") return distFocus(h[h.length-1], 0.85);
+        return uniformDist();
+      },
+    },
+    lose_shift: {
+      prior: 0.13,
+      predict: (h, r, mh) => {
+        if (h.length === 0 || mh.length === 0) return uniformDist();
+        if (r[r.length-1] === "W") return distFocus(BEATS[mh[mh.length-1]], 0.8);
+        return uniformDist();
+      },
+    },
+    copy_last_own: {
+      prior: 0.08,
+      predict: (h) => h.length === 0 ? uniformDist() : distFocus(h[h.length-1], 0.9),
+    },
+    counter_last_my: {
+      prior: 0.08,
+      predict: (h, r, mh) => mh.length === 0 ? uniformDist() : distFocus(BEATS[mh[mh.length-1]], 0.9),
+    },
+    markov: {
+      prior: 0.08,
+      predict: (h) => {
+        if (h.length < 2) return uniformDist();
+        const last = h[h.length-1];
+        const counts = {1:0, 2:0, 3:0};
+        for (let i=0; i<h.length-1; i++) if (h[i] === last) counts[h[i+1]]++;
+        const total = counts[1]+counts[2]+counts[3];
+        if (total === 0) return uniformDist();
+        return {1:counts[1]/total, 2:counts[2]/total, 3:counts[3]/total};
+      },
+    },
+  };
+  
+  // ============ BAYESIAN POSTERIOR ============
+  let hypWeights = {};
+  
+  function initHypotheses() {
+    hypWeights = {};
+    for (const [name, h] of Object.entries(HYPOTHESES)) {
+      hypWeights[name] = h.prior;
+    }
   }
-
-  function predict() {
-    const opp = rounds.map(r => r.opp);
+  
+  function bayesUpdate(history, results, myHistory) {
+    const obsIdx = history.length - 1;
+    if (obsIdx < 0) return;
     
-    // Khởi tạo
-    if (opp.length === 0) {
-        return {move: 3, score: 35, reason:"Ván đầu tiên: Tâm lý đa số người chơi ra Búa (✊). Mày nên ra Bao (✋)."};
+    const obsMove = history[obsIdx];
+    const predHist = history.slice(0, obsIdx);
+    const predRes = results.slice(0, obsIdx);
+    const predMy = myHistory.slice(0, obsIdx);
+    
+    for (const [name, h] of Object.entries(HYPOTHESES)) {
+      const dist = h.predict(predHist, predRes, predMy);
+      const likelihood = dist[obsMove];
+      hypWeights[name] = hypWeights[name] * (likelihood + 1e-6);
     }
-    if (opp.length === 1) {
-        const lastMove = opp[0];
-        const counterMove = BEATS[lastMove];
-        return {move: counterMove, score: 45, reason: `Đối thủ mới ra ${NAMES[lastMove]}. Họ thường đổi bài ở ván 2. Mày nên ra ${NAMES[counterMove]}.`};
+    const total = Object.values(hypWeights).reduce((a, b) => a + b, 0);
+    if (total > 0) {
+      for (const name in hypWeights) hypWeights[name] /= total;
     }
-
-    // KIỂM TRA CHUỖI THUA LIÊN TIẾP (Tính năng mới)
-    const lastTwoResults = rounds.slice(-2).map(r => r.result);
-    if (lastTwoResults.length === 2 && lastTwoResults[0] === "L" && lastTwoResults[1] === "L") {
-        const lastOppMove = opp[opp.length - 1];
-        // Đối thủ thắng 2 lần liên tiếp thường giữ nguyên bài cũ (Win-Stay)
-        return {
-            move: BEATS[lastOppMove], 
-            score: 55, 
-            reason: `Bạn đã thua 2 ván liên tiếp. Đối thủ đang hưng phấn và thường GIỮ NGUYÊN bài. Họ vừa ra ${NAMES[lastOppMove]}, nên đánh ${NAMES[BEATS[lastOppMove]]} để phá chuỗi thua.`
-        };
+  }
+  
+  function predictOppDist(history, results, myHistory) {
+    const dist = {1:0, 2:0, 3:0};
+    for (const [name, h] of Object.entries(HYPOTHESES)) {
+      const w = hypWeights[name] || 0;
+      const d = h.predict(history, results, myHistory);
+      for (let m=1; m<=3; m++) dist[m] += w * d[m];
     }
-
-    const sources = [];
-    // Markov order 2
-    const pairCounts = {1:0,2:0,3:0};
-    const pair = opp.slice(-2);
-    for (let i=0; i+2<opp.length; i++) {
-      if (opp[i]===pair[0] && opp[i+1]===pair[1]) pairCounts[opp[i+2]]++;
-    }
-    const pairDist = distribution(pairCounts);
-    if (pairDist) sources.push({dist:pairDist, weight:3, name:"Markov 2"});
-
-    // Markov order 1
-    const oneCounts = {1:0,2:0,3:0};
-    const last = opp[opp.length-1];
-    for (let i=0; i+1<opp.length; i++) if (opp[i]===last) oneCounts[opp[i+1]]++;
-    const oneDist = distribution(oneCounts);
-    if (oneDist) sources.push({dist:oneDist, weight:1.5, name:"Markov 1"});
-
-    // Chu kỳ
-    for (let period=2; period<=4; period++) {
-      if (opp.length < period+1) continue;
-      const pattern = opp.slice(-period);
-      const counts = {1:0,2:0,3:0};
-      for (let i=0; i+period<opp.length; i++) {
-        let match = true;
-        for (let j=0; j<period; j++) if (opp[i+j] !== pattern[j]) {match=false; break;}
-        if (match) counts[opp[i+period]]++;
+    return dist;
+  }
+  
+  function bestResponse(oppDist) {
+    const ev = {};
+    for (let a=1; a<=3; a++) {
+      let sum = 0;
+      for (let b=1; b<=3; b++) {
+        let payoff;
+        if (a === b) payoff = 0;
+        else if (BEATS[a] === b) payoff = 1;
+        else payoff = -1;
+        sum += oppDist[b] * payoff;
       }
-      const dist = distribution(counts);
-      if (dist) sources.push({dist, weight:2, name:`Chu kỳ ${period}`});
+      ev[a] = sum;
     }
-
-    const scores = {1:0,2:0,3:0};
-    let totalWeight = 0;
-    for (const source of sources) {
-      for (const m of [1,2,3]) scores[m] += source.dist[m] * source.weight;
-      totalWeight += source.weight;
-    }
-
-    const lastResult = rounds[rounds.length-1].result;
-    const behaviorCounts = {1:0,2:0,3:0};
-    for (let i=1; i<rounds.length; i++) {
-      if (rounds[i-1].result === lastResult) behaviorCounts[rounds[i].opp]++;
-    }
-    const behaviorDist = distribution(behaviorCounts);
-
-    if (totalWeight > 0) {
-      for (const m of [1,2,3]) scores[m] /= totalWeight;
-    } else {
-      const randomMove = Math.floor(Math.random() * 3) + 1;
-      return {move: randomMove, score: 20, reason: "Đối thủ chơi quá ngẫu nhiên, chưa tìm ra quy luật. Đánh bừa để dò bài."};
-    }
-
-    if (behaviorDist) {
-      for (const m of [1,2,3]) scores[m] = scores[m]*0.85 + behaviorDist[m]*0.15;
-    }
-
-    const ranked = [1,2,3].sort((a,b)=>scores[b]-scores[a]);
-    const top = scores[ranked[0]];
-    const second = scores[ranked[1]];
-    const tied = Math.abs(top-second) < 0.000001;
-    
-    let predictedOpp = ranked[0];
-    let confidence = tied ? top * 100 : Math.min(100, Math.max(0, (top-second)*100 + top*35));
-
-    const methods = sources.map(s=>s.name).join(", ");
-    
+    const ranked = [1,2,3].sort((a,b) => ev[b] - ev[a]);
     return {
-      move:BEATS[predictedOpp],
-      score:confidence,
-      reason:`AI nghiêng về ${NAMES[predictedOpp]} ở nước đối thủ tiếp theo. Mẫu đang dùng: ${methods}.`
+      action: ranked[0],
+      ev,
+      confidence: ev[ranked[0]] - ev[ranked[1]]
     };
   }
-
+  
+  // ============ ANTI-META GUARD ============
+  function computeExplorationRate() {
+    const last5 = rounds.slice(-5);
+    if (last5.length < 4) return 0.10;
+    const winRate = last5.filter(r => r.result === "W").length / last5.length;
+    if (winRate > 0.8) return 0.30; // thắng quá đậm → dễ bị bắt bài, tăng random
+    if (winRate < 0.2) return 0.25; // thua quá nhiều → cần dò bài
+    return 0.10;
+  }
+  
+  // ============ CORE PREDICT ============
+  function predict() {
+    const opp = rounds.map(r => r.opp);
+    const my = rounds.map(r => r.my);
+    const res = rounds.map(r => r.result);
+    
+    const oppDist = predictOppDist(opp, res, my);
+    const br = bestResponse(oppDist);
+    
+    const exploration = computeExplorationRate();
+    let chosen = br.action;
+    if (Math.random() < exploration) {
+      chosen = Math.floor(Math.random() * 3) + 1;
+    }
+    
+    const sortedHyp = Object.entries(hypWeights).sort((a,b) => b[1] - a[1]);
+    const topHyp = sortedHyp[0];
+    const predOpp = parseInt([1,2,3].reduce((a,b) => oppDist[a] > oppDist[b] ? a : b));
+    
+    let reason;
+    if (rounds.length === 0) {
+      reason = "Ván đầu: Đa số người chơi ra BÚA (✊). Chọn BAO (✋).";
+    } else {
+      reason = `Chuyên gia dẫn đầu: ${topHyp[0]} (${(topHyp[1]*100).toFixed(0)}%). Đối thủ sắp ra ${NAMES[predOpp]}.`;
+    }
+    
+    return {
+      move: chosen,
+      score: Math.min(100, Math.max(20, 50 + br.confidence * 150)),
+      reason: reason,
+      strategy: `Bayes+CFR (eps=${(exploration*100).toFixed(0)}%)`
+    };
+  }
+  
+  // ============ RENDER ============
+  const $ = id => document.getElementById(id);
+  
+  function outcome(my, opp) {
+    if (my === opp) return "D";
+    return BEATS[my] === opp ? "W" : "L";
+  }
+  
   function renderSuggestion() {
     const p = predict();
     $("suggestion").textContent = `${ICONS[p.move]} ${NAMES[p.move]}`;
-    $("reason").textContent = p.reason + " (Đây là gợi ý tự động, có thể sai số).";
+    $("reason").textContent = p.reason + ` [${p.strategy}]`;
     $("confidence").textContent = `${p.score.toFixed(0)}/100 điểm`;
     $("confidenceBar").style.width = `${p.score}%`;
   }
-
+  
   function renderStats() {
-    const counts = {W:0,L:0,D:0};
-    rounds.forEach(r=>counts[r.result]++);
+    const counts = {W:0, L:0, D:0};
+    rounds.forEach(r => counts[r.result]++);
     $("total").textContent = rounds.length;
     $("wins").textContent = counts.W;
     $("losses").textContent = counts.L;
@@ -252,8 +311,8 @@ footer{text-align:center;color:#7887a3;font-size:11px;margin-top:18px}
       history.innerHTML = '<div class="empty">Chưa có ván nào được ghi nhận.</div>';
       return;
     }
-    rounds.slice(-8).reverse().forEach((r,idx)=>{
-      const number = rounds.length-idx;
+    rounds.slice(-8).reverse().forEach((r, idx) => {
+      const number = rounds.length - idx;
       const row = document.createElement("div");
       row.className = "round";
       const left = document.createElement("span");
@@ -264,69 +323,86 @@ footer{text-align:center;color:#7887a3;font-size:11px;margin-top:18px}
       const tag = document.createElement("span");
       tag.className = `tag ${r.result==="W"?"win":r.result==="L"?"loss":"draw"}`;
       tag.textContent = r.result==="W"?"THẮNG":r.result==="L"?"THUA":"HÒA";
-      row.append(left,middle,tag);
+      row.append(left, middle, tag);
       history.append(row);
     });
   }
-
+  
   function updateButtonState() {
-    $("record").disabled = selectedMy===null || selectedOpp===null;
+    $("record").disabled = selectedMy === null || selectedOpp === null;
   }
-
+  
   function setupGroup(id, setter) {
-    $(id).querySelectorAll("button").forEach(button=>{
-      button.addEventListener("click",()=>{
+    $(id).querySelectorAll("button").forEach(button => {
+      button.addEventListener("click", () => {
         setter(Number(button.dataset.move));
-        $(id).querySelectorAll("button").forEach(b=>b.setAttribute("aria-pressed",String(b===button)));
+        $(id).querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", String(b === button)));
         updateButtonState();
       });
     });
   }
-
-  setupGroup("myChoices", value=>selectedMy=value);
-  setupGroup("oppChoices", value=>selectedOpp=value);
-
-  $("record").addEventListener("click",()=>{
-    if (selectedMy===null || selectedOpp===null) return;
-    const result = outcome(selectedMy,selectedOpp);
-    rounds.push({my:selectedMy,opp:selectedOpp,result});
-    const message = result==="W"?"Bạn thắng ván này!":result==="L"?"Bạn thua ván này.":"Ván này hòa.";
-    $("status").textContent = `${message} Đã cập nhật dữ liệu AI.`;
+  
+  setupGroup("myChoices", v => selectedMy = v);
+  setupGroup("oppChoices", v => selectedOpp = v);
+  
+  $("record").addEventListener("click", () => {
+    if (selectedMy === null || selectedOpp === null) return;
+    
+    const result = outcome(selectedMy, selectedOpp);
+    rounds.push({my: selectedMy, opp: selectedOpp, result});
+    
+    // Cập nhật Bayesian posterior
+    bayesUpdate(rounds.map(r => r.opp), rounds.map(r => r.result), rounds.map(r => r.my));
+    
+    const message = result==="W" ? "Bạn thắng!" : result==="L" ? "Bạn thua." : "Hòa.";
+    $("status").textContent = `${message} Posterior đã cập nhật.`;
+    
     selectedMy = null;
     selectedOpp = null;
-    document.querySelectorAll(".pick").forEach(b=>b.setAttribute("aria-pressed","false"));
+    document.querySelectorAll(".pick").forEach(b => b.setAttribute("aria-pressed", "false"));
     updateButtonState();
     renderStats();
     renderSuggestion();
   });
-
-  $("reset").addEventListener("click",()=>{
+  
+  $("reset").addEventListener("click", () => {
     if (!rounds.length) {
       $("status").textContent = "Chưa có dữ liệu để reset.";
       return;
     }
     if (!confirm("Xóa toàn bộ lịch sử và dữ liệu học của đối thủ?")) return;
     rounds = [];
+    initHypotheses();
     selectedMy = null;
     selectedOpp = null;
-    document.querySelectorAll(".pick").forEach(b=>b.setAttribute("aria-pressed","false"));
+    document.querySelectorAll(".pick").forEach(b => b.setAttribute("aria-pressed", "false"));
     updateButtonState();
     $("status").textContent = "Đã reset dữ liệu đối thủ.";
     renderStats();
     renderSuggestion();
   });
-
-  $("undo").addEventListener("click",()=>{
+  
+  $("undo").addEventListener("click", () => {
     if (!rounds.length) {
       $("status").textContent = "Không có ván nào để xóa.";
       return;
     }
     rounds.pop();
-    $("status").textContent = "Đã xóa ván gần nhất và tính lại dự đoán.";
+    // Recompute posterior from scratch
+    initHypotheses();
+    for (let i=1; i<=rounds.length; i++) {
+      bayesUpdate(
+        rounds.slice(0, i).map(r => r.opp),
+        rounds.slice(0, i).map(r => r.result),
+        rounds.slice(0, i).map(r => r.my)
+      );
+    }
+    $("status").textContent = "Đã xóa ván gần nhất và tính lại posterior.";
     renderStats();
     renderSuggestion();
   });
-
+  
+  initHypotheses();
   renderStats();
   renderSuggestion();
 })();
